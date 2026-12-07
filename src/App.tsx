@@ -27,11 +27,9 @@ import { SettingsModal } from './components/SettingsModal';
 export function App() {
   const [configStatus, setConfigStatus] = useState<AppConfigStatus | null>(null);
   const [models, setModels] = useState<string[]>([
-    'grok-3-mini',
-    'grok-3',
-    'grok-3-fast',
-    'grok-4',
-    'grok-2-vision-1212',
+    'llama-3.3-70b-versatile',
+    'meta-llama/llama-4-scout-17b-16e-instruct',
+    'llama-3.1-8b-instant',
   ]);
   const [sessions, setSessions] = useState<SessionConfig[]>([]);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
@@ -107,7 +105,7 @@ export function App() {
               Parakeet Copilot
             </div>
             <div className="text-[10px] text-emerald-400">
-              xAI Grok + Groq Whisper
+              Powered by Groq Cloud
             </div>
           </div>
         </div>
@@ -207,7 +205,7 @@ export function App() {
               Real-Time AI Interview &amp; Call Assistant
             </h1>
             <p className="mt-2 max-w-lg text-sm text-slate-400">
-              Capture live Chrome call tab audio + mic, transcribe instantly with Groq Whisper, and stream tailored answers powered by your xAI Grok API key.
+              Capture live Chrome call tab audio + mic, transcribe instantly with Groq Whisper, and stream tailored answers powered by your Groq API key.
             </p>
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
               <button
@@ -225,7 +223,7 @@ export function App() {
                 onClick={() => setSettingsOpen(true)}
                 className="rounded-xl border border-slate-700 bg-slate-900 px-5 py-2.5 text-sm font-medium text-slate-200 hover:bg-slate-800"
               >
-                Configure Grok &amp; Groq Keys
+                Configure Groq API Key
               </button>
             </div>
           </div>
@@ -253,8 +251,10 @@ export function App() {
         initialSession={editingSession}
         documents={documents}
         availableModels={models}
-        defaultTextModel={configStatus?.defaultTextModel ?? 'grok-3-mini'}
-        defaultVisionModel={configStatus?.defaultVisionModel ?? 'grok-2-vision-1212'}
+        defaultTextModel={configStatus?.defaultTextModel ?? 'llama-3.3-70b-versatile'}
+        defaultVisionModel={
+          configStatus?.defaultVisionModel ?? 'meta-llama/llama-4-scout-17b-16e-instruct'
+        }
         onSave={handleSaveSessionFromModal}
       />
     </div>

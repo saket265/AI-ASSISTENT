@@ -1,60 +1,168 @@
+import dotenv from 'dotenv';
 import type { AttachmentItem, SessionConfig } from '../shared/types.js';
 import { buildSystemPrompt, type RetrievedChunk } from './prompts.js';
 
+export const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
+export const GROQ_TRANSCRIBE_URL = `${GROQ_BASE_URL}/audio/transcriptions`;
 export const XAI_BASE_URL = 'https://api.x.ai/v1';
-export const GROQ_TRANSCRIBE_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
 
-export const DEFAULT_TEXT_MODEL = 'grok-3-mini';
-export const DEFAULT_VISION_MODEL = 'grok-2-vision-1212';
+export const DEFAULT_TEXT_MODEL = 'llama-3.3-70b-versatile';
+export const DEFAULT_VISION_MODEL = 'meta-llama/llama-4-scout-17b-16e-instruct';
 export const DEFAULT_WHISPER_MODEL = 'whisper-large-v3-turbo';
 
-export const CURATED_XAI_MODELS = [
-  'grok-3-mini',
-  'grok-3',
-  'grok-3-fast',
-  'grok-4',
-  'grok-2-vision-1212',
+export const CURATED_GROQ_MODELS = [
+  'llama-3.3-70b-versatile',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'llama-3.1-8b-instant',
 ];
 
-export function resolveXaiKey(headerKey?: string): string {
-  return (headerKey?.trim() || process.env.XAI_API_KEY?.trim() || '');
+export function resolveGroqKey(headerKey?: string): string {
+  if (!headerKey?.trim() && !process.env.GROQ_API_KEY?.trim()) {
+    dotenv.config({ override: true });
+  }
+  return headerKey?.trim() || process.env.GROQ_API_KEY?.trim() || '';
 }
 
-export function resolveGroqKey(headerKey?: string): string {
-  return (headerKey?.trim() || process.env.GROQ_API_KEY?.trim() || '');
+export function resolveXaiKey(headerKey?: string): string {
+  if (!headerKey?.trim() && !process.env.XAI_API_KEY?.trim()) {
+    dotenv.config({ override: true });
+  }
+  return headerKey?.trim() || process.env.XAI_API_KEY?.trim() || '';
+}
+
+function isVisionCapableModel(modelId: string): boolean {
+  const lower = modelId.toLowerCase();
+  return (
+    lower.includes('llama-4') ||
+    lower.includes('vision') ||
+    lower.startsWith('grok-4')
+  );
 }
 
 export function pickModelForRequest(
   session: SessionConfig,
-  hasImages: boolean
+  hasImages: boolean,
+  hasXaiKey = false
 ): string {
-  const chosen = (session.model || DEFAULT_TEXT_MODEL).trim();
-  if (!hasImages) return chosen;
+  let chosen = (session.model || DEFAULT_TEXT_MODEL).trim();
 
-  const lower = chosen.toLowerCase();
-  if (lower.includes('vision') || lower.startsWith('grok-4')) {
-    return chosen;
+  // If a saved session still references a grok-* model without an xAI key, use Groq default
+  if (chosen.toLowerCase().startsWith('grok-') && !hasXaiKey) {
+    chosen = DEFAULT_TEXT_MODEL;
   }
-  return (session.visionModel || DEFAULT_VISION_MODEL).trim();
+
+  if (!hasImages) return chosen;
+  if (isVisionCapableModel(chosen)) return chosen;
+
+  let visionModel = (session.visionModel || DEFAULT_VISION_MODEL).trim();
+  if (visionModel.toLowerCase().startsWith('grok-') && !hasXaiKey) {
+    visionModel = DEFAULT_VISION_MODEL;
+  }
+  return visionModel;
 }
 
-export async function fetchXaiModels(apiKey: string): Promise<string[]> {
-  if (!apiKey) return CURATED_XAI_MODELS;
+export function resolveChatTarget(params: {
+  model: string;
+  groqKey: string;
+  xaiKey?: string;
+}): { baseUrl: string; apiKey: string; providerLabel: string } {
+  const { model, groqKey, xaiKey = '' } = params;
+  if (model.toLowerCase().startsWith('grok-') && xaiKey) {
+    return { baseUrl: XAI_BASE_URL, apiKey: xaiKey, providerLabel: 'xAI Grok' };
+  }
+  if (!groqKey) {
+    throw new Error(
+      'Missing Groq API key (gsk_...). Add GROQ_API_KEY in .env or enter it in API Keys & Models.'
+    );
+  }
+  return { baseUrl: GROQ_BASE_URL, apiKey: groqKey, providerLabel: 'Groq' };
+}
 
-  const res = await fetch(`${XAI_BASE_URL}/models`, {
-    headers: { Authorization: `Bearer ${apiKey}` },
-  });
-
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`xAI models check failed (${res.status}): ${errText}`);
+export async function fetchAvailableProviderModels(params: {
+  groqKey: string;
+  xaiKey?: string;
+}): Promise<{ models: string[]; source: 'live' | 'curated' }> {
+  const { groqKey, xaiKey = '' } = params;
+  if (!groqKey && !xaiKey) {
+    return { models: CURATED_GROQ_MODELS, source: 'curated' };
   }
 
-  const data = (await res.json()) as { data?: Array<{ id: string }> };
-  const ids = (data.data ?? [])
-    .map((m) => m.id)
-    .filter((id) => !id.toLowerCase().includes('image'));
-  return ids.length ? ids : CURATED_XAI_MODELS;
+  const collected: string[] = [];
+
+  if (groqKey) {
+    const res = await fetch(`${GROQ_BASE_URL}/models`, {
+      headers: { Authorization: `Bearer ${groqKey}` },
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Groq models check failed (${res.status}): ${errText}`);
+    }
+    const data = (await res.json()) as { data?: Array<{ id: string }> };
+    const chatIds = (data.data ?? [])
+      .map((m) => m.id)
+      .filter((id) => {
+        const lower = id.toLowerCase();
+        return (
+          !lower.includes('whisper') &&
+          !lower.includes('guard') &&
+          !lower.includes('tts') &&
+          !lower.includes('orpheus')
+        );
+      });
+    collected.push(...chatIds);
+  }
+
+  if (xaiKey) {
+    const res = await fetch(`${XAI_BASE_URL}/models`, {
+      headers: { Authorization: `Bearer ${xaiKey}` },
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { data?: Array<{ id: string }> };
+      const xaiIds = (data.data ?? [])
+        .map((m) => m.id)
+        .filter((id) => !id.toLowerCase().includes('image'));
+      collected.push(...xaiIds);
+    }
+  }
+
+  const unique = Array.from(new Set(collected));
+  return unique.length
+    ? { models: unique, source: 'live' }
+    : { models: CURATED_GROQ_MODELS, source: 'curated' };
+}
+
+const WHISPER_HALLUCINATION_REGEX =
+  /^(thank you(\s+very\s+much)?|thanks(\s+for\s+watching)?|i love you|love you|you|and|so|the|a|um+|uh+|hmm+|okay|bye(\s+bye)?|see you|subtitles\s+by.*|amara\.org.*)[.!?\s]*$/i;
+
+export interface WhisperVerboseSegment {
+  text?: string;
+  no_speech_prob?: number;
+  avg_logprob?: number;
+}
+
+export function filterWhisperResponse(payload: {
+  text?: string;
+  segments?: WhisperVerboseSegment[];
+}): string {
+  let candidate = '';
+
+  if (Array.isArray(payload.segments) && payload.segments.length > 0) {
+    const kept = payload.segments
+      .filter((seg) => {
+        const noSpeech = seg.no_speech_prob ?? 0;
+        const avgLogProb = seg.avg_logprob ?? 0;
+        return noSpeech <= 0.65 && avgLogProb >= -1.1;
+      })
+      .map((seg) => (seg.text ?? '').trim())
+      .filter(Boolean);
+    candidate = kept.join(' ').trim();
+  } else {
+    candidate = (payload.text ?? '').trim();
+  }
+
+  if (!candidate || candidate.length < 3) return '';
+  if (WHISPER_HALLUCINATION_REGEX.test(candidate)) return '';
+  return candidate;
 }
 
 export async function transcribeWithGroqWhisper(params: {
@@ -82,7 +190,7 @@ export async function transcribeWithGroqWhisper(params: {
   });
   form.append('file', blob, filename || 'audio.wav');
   form.append('model', model);
-  form.append('response_format', 'json');
+  form.append('response_format', 'verbose_json');
   form.append('temperature', '0');
 
   if (language && language !== 'auto') {
@@ -105,8 +213,11 @@ export async function transcribeWithGroqWhisper(params: {
     throw new Error(`Groq Whisper error (${res.status}): ${errText}`);
   }
 
-  const json = (await res.json()) as { text?: string };
-  return { text: (json.text ?? '').trim() };
+  const json = (await res.json()) as {
+    text?: string;
+    segments?: WhisperVerboseSegment[];
+  };
+  return { text: filterWhisperResponse(json) };
 }
 
 type OpenAIMessageContent =
@@ -121,14 +232,22 @@ export interface ChatMessagePayload {
   content: OpenAIMessageContent;
 }
 
-export function buildGrokMessages(params: {
+export function buildChatMessages(params: {
   session: SessionConfig;
   question: string;
   recentTranscript: string;
   retrievedChunks: RetrievedChunk[];
   attachments: AttachmentItem[];
+  hasXaiKey?: boolean;
 }): { messages: ChatMessagePayload[]; model: string } {
-  const { session, question, recentTranscript, retrievedChunks, attachments } = params;
+  const {
+    session,
+    question,
+    recentTranscript,
+    retrievedChunks,
+    attachments,
+    hasXaiKey = false,
+  } = params;
 
   const imageAttachments = attachments.filter(
     (a) => a.kind === 'image' && a.dataUrl
@@ -137,7 +256,7 @@ export function buildGrokMessages(params: {
     (a) => (a.kind === 'text' || a.kind === 'pdf') && a.extractedText
   );
 
-  const model = pickModelForRequest(session, imageAttachments.length > 0);
+  const model = pickModelForRequest(session, imageAttachments.length > 0, hasXaiKey);
   const systemPrompt = buildSystemPrompt(session, retrievedChunks);
 
   const recentHistory = session.answers.slice(-3).flatMap((ans) => [
@@ -165,7 +284,7 @@ export function buildGrokMessages(params: {
   const userContent: OpenAIMessageContent = imageAttachments.length
     ? [
         { type: 'text', text: combinedText },
-        ...imageAttachments.slice(0, 8).map((img) => ({
+        ...imageAttachments.slice(0, 5).map((img) => ({
           type: 'image_url' as const,
           image_url: { url: img.dataUrl! },
         })),
@@ -182,16 +301,18 @@ export function buildGrokMessages(params: {
   };
 }
 
-export async function streamGrokCompletion(params: {
+export async function streamChatCompletion(params: {
+  baseUrl: string;
   apiKey: string;
+  providerLabel: string;
   model: string;
   messages: ChatMessagePayload[];
   onToken: (token: string) => void;
   signal?: AbortSignal;
 }): Promise<string> {
-  const { apiKey, model, messages, onToken, signal } = params;
+  const { baseUrl, apiKey, providerLabel, model, messages, onToken, signal } = params;
 
-  const res = await fetch(`${XAI_BASE_URL}/chat/completions`, {
+  const res = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -208,11 +329,11 @@ export async function streamGrokCompletion(params: {
 
   if (!res.ok) {
     const errText = await res.text();
-    throw new Error(`xAI Grok error (${res.status}): ${errText}`);
+    throw new Error(`${providerLabel} error (${res.status}): ${errText}`);
   }
 
   if (!res.body) {
-    throw new Error('xAI Grok returned an empty stream body.');
+    throw new Error(`${providerLabel} returned an empty stream body.`);
   }
 
   const reader = res.body.getReader();
@@ -253,7 +374,8 @@ export async function streamGrokCompletion(params: {
 }
 
 export async function generatePostCallNotes(params: {
-  apiKey: string;
+  groqKey: string;
+  xaiKey?: string;
   session: SessionConfig;
 }): Promise<{
   summary: string;
@@ -261,8 +383,9 @@ export async function generatePostCallNotes(params: {
   actionItems: string[];
   decisions: string[];
 }> {
-  const { apiKey, session } = params;
-  const model = (session.model || DEFAULT_TEXT_MODEL).trim();
+  const { groqKey, xaiKey = '', session } = params;
+  const model = pickModelForRequest(session, false, Boolean(xaiKey));
+  const target = resolveChatTarget({ model, groqKey, xaiKey });
 
   const transcriptText = session.transcript
     .map((t) => `[${t.speaker.toUpperCase()}] ${t.text}`)
@@ -274,11 +397,11 @@ export async function generatePostCallNotes(params: {
     .join('\n---\n')
     .slice(-10000);
 
-  const res = await fetch(`${XAI_BASE_URL}/chat/completions`, {
+  const res = await fetch(`${target.baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: `Bearer ${target.apiKey}`,
     },
     body: JSON.stringify({
       model,
@@ -300,7 +423,7 @@ export async function generatePostCallNotes(params: {
 
   if (!res.ok) {
     const errText = await res.text();
-    throw new Error(`xAI Notes error (${res.status}): ${errText}`);
+    throw new Error(`${target.providerLabel} Notes error (${res.status}): ${errText}`);
   }
 
   const data = (await res.json()) as {

@@ -24,16 +24,17 @@ import {
   retrieveRelevantDocs,
 } from './prompts.js';
 import {
-  buildGrokMessages,
-  CURATED_XAI_MODELS,
+  buildChatMessages,
+  CURATED_GROQ_MODELS,
   DEFAULT_TEXT_MODEL,
   DEFAULT_VISION_MODEL,
   DEFAULT_WHISPER_MODEL,
-  fetchXaiModels,
+  fetchAvailableProviderModels,
   generatePostCallNotes,
+  resolveChatTarget,
   resolveGroqKey,
   resolveXaiKey,
-  streamGrokCompletion,
+  streamChatCompletion,
   transcribeWithGroqWhisper,
 } from './providers.js';
 
@@ -52,8 +53,8 @@ app.get('/api/health', (_req, res) => {
 
 app.get('/api/config', (_req, res) => {
   const status: AppConfigStatus = {
-    hasServerXaiKey: Boolean(process.env.XAI_API_KEY?.trim()),
     hasServerGroqKey: Boolean(process.env.GROQ_API_KEY?.trim()),
+    hasServerXaiKey: Boolean(process.env.XAI_API_KEY?.trim()),
     defaultTextModel: DEFAULT_TEXT_MODEL,
     defaultVisionModel: DEFAULT_VISION_MODEL,
     defaultWhisperModel: DEFAULT_WHISPER_MODEL,
@@ -62,18 +63,15 @@ app.get('/api/config', (_req, res) => {
 });
 
 app.get('/api/models', async (req, res) => {
-  const apiKey = resolveXaiKey(req.header('x-xai-api-key'));
-  if (!apiKey) {
-    res.json({ models: CURATED_XAI_MODELS, source: 'curated' });
-    return;
-  }
+  const groqKey = resolveGroqKey(req.header('x-groq-api-key'));
+  const xaiKey = resolveXaiKey(req.header('x-xai-api-key'));
   try {
-    const models = await fetchXaiModels(apiKey);
-    res.json({ models, source: 'live' });
+    const result = await fetchAvailableProviderModels({ groqKey, xaiKey });
+    res.json(result);
   } catch (err) {
     res.status(400).json({
       error: (err as Error).message,
-      models: CURATED_XAI_MODELS,
+      models: CURATED_GROQ_MODELS,
       source: 'curated',
     });
   }
@@ -187,7 +185,7 @@ app.post('/api/transcribe', upload.single('audio'), async (req, res) => {
   if (!groqKey) {
     res.status(400).json({
       error:
-        'Missing Groq API key (gsk_...). Add GROQ_API_KEY in .env or enter it in Settings.',
+        'Missing Groq API key (gsk_...). Add GROQ_API_KEY in .env or enter it in API Keys & Models.',
     });
     return;
   }
@@ -224,16 +222,10 @@ app.post('/api/transcribe', upload.single('audio'), async (req, res) => {
   }
 });
 
-// --- xAI Grok Streaming Answer ---
+// --- Streaming Live Answer (Groq primary, optional xAI fallback) ---
 app.post('/api/answer', async (req, res) => {
+  const groqKey = resolveGroqKey(req.header('x-groq-api-key'));
   const xaiKey = resolveXaiKey(req.header('x-xai-api-key'));
-  if (!xaiKey) {
-    res.status(400).json({
-      error:
-        'Missing xAI Grok API key (xai-...). Add XAI_API_KEY in .env or enter it in Settings.',
-    });
-    return;
-  }
 
   const {
     session,
@@ -260,13 +252,22 @@ app.post('/api/answer', async (req, res) => {
     3
   );
 
-  const { messages, model } = buildGrokMessages({
+  const { messages, model } = buildChatMessages({
     session,
     question: question.trim(),
     recentTranscript,
     retrievedChunks,
     attachments,
+    hasXaiKey: Boolean(xaiKey),
   });
+
+  let target: { baseUrl: string; apiKey: string; providerLabel: string };
+  try {
+    target = resolveChatTarget({ model, groqKey, xaiKey });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+    return;
+  }
 
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
@@ -287,8 +288,10 @@ app.post('/api/answer', async (req, res) => {
       ),
     });
 
-    const fullText = await streamGrokCompletion({
-      apiKey: xaiKey,
+    const fullText = await streamChatCompletion({
+      baseUrl: target.baseUrl,
+      apiKey: target.apiKey,
+      providerLabel: target.providerLabel,
       model,
       messages,
       onToken: (token) => sendEvent('token', { token }),
@@ -307,14 +310,8 @@ app.post('/api/answer', async (req, res) => {
 
 // --- Post-Call AI Notes ---
 app.post('/api/notes', async (req, res) => {
+  const groqKey = resolveGroqKey(req.header('x-groq-api-key'));
   const xaiKey = resolveXaiKey(req.header('x-xai-api-key'));
-  if (!xaiKey) {
-    res.status(400).json({
-      error:
-        'Missing xAI Grok API key (xai-...). Add XAI_API_KEY in .env or enter it in Settings.',
-    });
-    return;
-  }
 
   const { session } = req.body as { session: SessionConfig };
   if (!session) {
@@ -323,7 +320,7 @@ app.post('/api/notes', async (req, res) => {
   }
 
   try {
-    const notes = await generatePostCallNotes({ apiKey: xaiKey, session });
+    const notes = await generatePostCallNotes({ groqKey, xaiKey, session });
     const aiNotes = { ...notes, generatedAt: new Date().toISOString() };
     const updated = await saveSession({ ...session, aiNotes });
     res.json({ aiNotes, session: updated });

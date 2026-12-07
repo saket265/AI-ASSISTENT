@@ -77,8 +77,8 @@ export interface SessionConfig {
 }
 
 export interface AppConfigStatus {
-  hasServerXaiKey: boolean;
   hasServerGroqKey: boolean;
+  hasServerXaiKey: boolean;
   defaultTextModel: string;
   defaultVisionModel: string;
   defaultWhisperModel: string;

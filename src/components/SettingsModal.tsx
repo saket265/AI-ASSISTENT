@@ -21,8 +21,8 @@ export function SettingsModal({
   onModelsUpdated,
 }: SettingsModalProps) {
   const initial = loadStoredKeys();
-  const [xaiApiKey, setXaiApiKey] = useState(initial.xaiApiKey ?? '');
   const [groqApiKey, setGroqApiKey] = useState(initial.groqApiKey ?? '');
+  const [xaiApiKey, setXaiApiKey] = useState(initial.xaiApiKey ?? '');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
 
@@ -30,13 +30,13 @@ export function SettingsModal({
 
   const handleSave = () => {
     saveStoredKeys({
-      xaiApiKey: xaiApiKey.trim(),
       groqApiKey: groqApiKey.trim(),
+      xaiApiKey: xaiApiKey.trim(),
     });
-    setStatusMsg('Saved API keys in browser storage.');
+    setStatusMsg('Saved API key in browser storage.');
   };
 
-  const handleVerifyXai = async () => {
+  const handleVerifyKeys = async () => {
     handleSave();
     setTesting(true);
     setStatusMsg(null);
@@ -44,9 +44,9 @@ export function SettingsModal({
       const res = await fetchAvailableModels();
       onModelsUpdated(res.models);
       if (res.source === 'live') {
-        setStatusMsg(`Connected to xAI Grok (${res.models.length} models available).`);
+        setStatusMsg(`Connected to Groq Cloud (${res.models.length} models available).`);
       } else {
-        setStatusMsg(res.error || 'Using default curated model list (no live xAI key detected).');
+        setStatusMsg(res.error || 'Using curated Groq model list (no live key detected).');
       }
     } catch (err) {
       setStatusMsg((err as Error).message);
@@ -64,9 +64,9 @@ export function SettingsModal({
               <KeyRound className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-white">API Keys & Providers</h2>
+              <h2 className="text-base font-semibold text-white">Groq API Key &amp; Models</h2>
               <p className="text-xs text-slate-400">
-                xAI Grok for live answers & vision · Groq Whisper for live audio
+                Single Groq key powers live answers, vision screenshots, and Whisper audio
               </p>
             </div>
           </div>
@@ -83,31 +83,7 @@ export function SettingsModal({
           <div>
             <div className="mb-1.5 flex items-center justify-between">
               <label className="text-xs font-medium text-slate-200">
-                xAI Grok API Key (`xai-...`)
-              </label>
-              {configStatus?.hasServerXaiKey && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-300">
-                  <ShieldCheck className="h-3 w-3" /> Server .env active
-                </span>
-              )}
-            </div>
-            <input
-              type="password"
-              value={xaiApiKey}
-              onChange={(e) => setXaiApiKey(e.target.value)}
-              placeholder={
-                configStatus?.hasServerXaiKey
-                  ? 'Using server .env key (enter here to override)'
-                  : 'xai-...'
-              }
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <div className="mb-1.5 flex items-center justify-between">
-              <label className="text-xs font-medium text-slate-200">
-                Groq Cloud API Key (`gsk_...`) for Whisper Transcription
+                Groq Cloud API Key (`gsk_...`)
               </label>
               {configStatus?.hasServerGroqKey && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-300">
@@ -127,9 +103,25 @@ export function SettingsModal({
               className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
             />
             <p className="mt-1.5 text-[11px] text-slate-400">
-              Don&apos;t have a Groq Whisper key yet? You can toggle &ldquo;Browser Speech&rdquo; in the live bar for free Chrome mic transcription while using your xAI Grok key for answers.
+              Get a free key at{' '}
+              <span className="text-emerald-400">console.groq.com/keys</span>. Used for both Llama answers/vision and Whisper live transcription.
             </p>
           </div>
+
+          <details className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+            <summary className="cursor-pointer text-xs font-medium text-slate-400 hover:text-slate-200">
+              Optional: xAI Grok API Key (`xai-...`)
+            </summary>
+            <div className="mt-3">
+              <input
+                type="password"
+                value={xaiApiKey}
+                onChange={(e) => setXaiApiKey(e.target.value)}
+                placeholder="xai-... (optional — leave blank to use Groq only)"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+          </details>
 
           {statusMsg && (
             <div className="rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs text-slate-200">
@@ -141,12 +133,12 @@ export function SettingsModal({
         <div className="mt-6 flex items-center justify-end gap-2.5 border-t border-slate-800 pt-4">
           <button
             type="button"
-            onClick={handleVerifyXai}
+            onClick={handleVerifyKeys}
             disabled={testing}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${testing ? 'animate-spin' : ''}`} />
-            Test &amp; Refresh Grok Models
+            Test &amp; Refresh Models
           </button>
           <button
             type="button"

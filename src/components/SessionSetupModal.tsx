@@ -140,7 +140,7 @@ export function SessionSetupModal({
               {initialSession ? 'Edit Call Session' : 'New Live Assistant Session'}
             </h2>
             <p className="text-xs text-slate-400">
-              Configure context, Grok model, language, and answer style before or during your call
+              Configure context, Groq model, language, and answer style before or during your call
             </p>
           </div>
           <button
@@ -273,7 +273,7 @@ export function SessionSetupModal({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-300">
-                  xAI Grok Model
+                  Groq LLM Model
                 </label>
                 <select
                   value={model}

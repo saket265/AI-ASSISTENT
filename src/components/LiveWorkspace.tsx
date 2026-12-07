@@ -99,8 +99,11 @@ export function LiveWorkspace({
   const micCapturerRef = useRef<VadAudioCapturer | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const isGeneratingRef = useRef(false);
   const lastAutoQuestionRef = useRef<string>('');
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+
+  isGeneratingRef.current = isGenerating;
 
   // Elapsed timer when live capturing is active
   useEffect(() => {
@@ -149,6 +152,21 @@ export function LiveWorkspace({
     setCapturing('none');
   };
 
+  const buildStitchedInterviewerTurn = (
+    transcript: TranscriptSegment[]
+  ): string => {
+    const nowMs = Date.now();
+    const collected: string[] = [];
+    for (let i = transcript.length - 1; i >= 0 && collected.length < 3; i--) {
+      const item = transcript[i];
+      if (item.speaker !== 'interviewer') break;
+      const ageMs = nowMs - new Date(item.timestamp).getTime();
+      if (Number.isFinite(ageMs) && ageMs > 25000 && collected.length > 0) break;
+      collected.unshift(item.text);
+    }
+    return collected.join(' ').trim();
+  };
+
   const appendTranscriptSegment = (
     speaker: 'interviewer' | 'candidate',
     rawText: string
@@ -156,31 +174,46 @@ export function LiveWorkspace({
     const text = rawText.trim();
     if (!text) return;
 
-    const isQuestion = speaker === 'interviewer' && isActionableQuestion(text);
-    const seg: TranscriptSegment = {
-      id: crypto.randomUUID(),
-      speaker,
-      text,
-      timestamp: new Date().toISOString(),
-      isQuestion,
-    };
-
     const curr = sessionRef.current;
+    const tentativeTranscript: TranscriptSegment[] = [
+      ...curr.transcript,
+      {
+        id: crypto.randomUUID(),
+        speaker,
+        text,
+        timestamp: new Date().toISOString(),
+        isQuestion: false,
+      },
+    ];
+
+    const stitched =
+      speaker === 'interviewer'
+        ? buildStitchedInterviewerTurn(tentativeTranscript)
+        : '';
+    const isQuestion =
+      speaker === 'interviewer' &&
+      (isActionableQuestion(text) || isActionableQuestion(stitched));
+
+    tentativeTranscript[tentativeTranscript.length - 1].isQuestion = isQuestion;
+
     const nextSession: SessionConfig = {
       ...curr,
       status: curr.status === 'draft' ? 'active' : curr.status,
-      transcript: [...curr.transcript, seg],
+      transcript: tentativeTranscript,
     };
+    sessionRef.current = nextSession;
     onSessionUpdate(nextSession);
+
+    const questionCandidate = isActionableQuestion(stitched) ? stitched : text;
 
     if (
       curr.autoAnswer &&
       isQuestion &&
-      !isGenerating &&
-      lastAutoQuestionRef.current !== text
+      !isGeneratingRef.current &&
+      lastAutoQuestionRef.current !== questionCandidate
     ) {
-      lastAutoQuestionRef.current = text;
-      void handleAskGrok(text, 'auto', [], nextSession);
+      lastAutoQuestionRef.current = questionCandidate;
+      void handleAskGrok(questionCandidate, 'auto', [], nextSession);
     }
   };
 
@@ -257,12 +290,30 @@ export function LiveWorkspace({
     setCapturing('mic');
   };
 
+  const formatMediaError = (err: unknown, fallback: string): string => {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    const name = err instanceof Error ? err.name : '';
+    if (
+      name === 'NotSupportedError' ||
+      /not supported/i.test(msg) ||
+      !navigator.mediaDevices?.getDisplayMedia
+    ) {
+      return 'Audio/tab capture is blocked in embedded IDE browsers (like VS Code Simple Browser). Open http://localhost:5173 in Google Chrome to capture your Meet tab + mic.';
+    }
+    return msg || fallback;
+  };
+
   const startTabPlusMicCapture = async () => {
     setStatusError(null);
     stopAllCapture();
 
     if (speechEngine === 'browser') {
       startBrowserSpeech();
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      setStatusError(formatMediaError(new Error('Not supported'), ''));
       return;
     }
 
@@ -307,7 +358,7 @@ export function LiveWorkspace({
 
       setCapturing('tab_mic');
     } catch (err) {
-      setStatusError((err as Error).message || 'Screen/Tab sharing cancelled.');
+      setStatusError(formatMediaError(err, 'Screen/Tab sharing cancelled.'));
       stopAllCapture();
     }
   };
@@ -318,6 +369,11 @@ export function LiveWorkspace({
 
     if (speechEngine === 'browser') {
       startBrowserSpeech();
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setStatusError(formatMediaError(new Error('Not supported'), ''));
       return;
     }
 
@@ -334,7 +390,7 @@ export function LiveWorkspace({
       });
       setCapturing('mic');
     } catch (err) {
-      setStatusError((err as Error).message || 'Microphone permission denied.');
+      setStatusError(formatMediaError(err, 'Microphone permission denied.'));
       stopAllCapture();
     }
   };
@@ -366,6 +422,7 @@ export function LiveWorkspace({
       .map((t) => `[${t.speaker === 'interviewer' ? 'Interviewer' : 'You'}] ${t.text}`)
       .join('\n');
 
+    isGeneratingRef.current = true;
     setIsGenerating(true);
     setStatusError(null);
     setStreamingQuestion(effectiveQuestion);
@@ -410,6 +467,7 @@ export function LiveWorkspace({
         setStatusError((err as Error).message);
       }
     } finally {
+      isGeneratingRef.current = false;
       setIsGenerating(false);
     }
   };
@@ -546,9 +604,11 @@ export function LiveWorkspace({
     URL.revokeObjectURL(url);
   };
 
-  const lastInterviewerLine = [...session.transcript]
-    .reverse()
-    .find((t) => t.speaker === 'interviewer')?.text;
+  const stitchedInterviewer = buildStitchedInterviewerTurn(session.transcript);
+  const lastInterviewerLine =
+    stitchedInterviewer ||
+    [...session.transcript].reverse().find((t) => t.speaker === 'interviewer')?.text ||
+    session.transcript[session.transcript.length - 1]?.text;
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -692,9 +752,9 @@ export function LiveWorkspace({
       )}
 
       {/* Main Split Workspace */}
-      <div className="grid flex-1 overflow-hidden lg:grid-cols-12">
+      <div className="grid min-h-0 flex-1 grid-rows-[minmax(190px,40%)_1fr] overflow-hidden lg:grid-cols-12 lg:grid-rows-1">
         {/* Left: Live Transcript */}
-        <div className="flex flex-col border-b border-slate-800 bg-slate-950/60 lg:col-span-5 lg:border-b-0 lg:border-r">
+        <div className="flex min-h-0 flex-col border-b border-slate-800 bg-slate-950/60 lg:col-span-5 lg:border-b-0 lg:border-r">
           <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-2.5">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Live Transcript
@@ -815,7 +875,7 @@ export function LiveWorkspace({
         </div>
 
         {/* Right: AI Answers + Notes */}
-        <div className="flex flex-col overflow-hidden bg-slate-950 lg:col-span-7">
+        <div className="flex min-h-0 flex-col overflow-hidden bg-slate-950 lg:col-span-7">
           {showNotesPanel && (
             <div className="border-b border-slate-800 bg-slate-900/90 p-4">
               <div className="flex items-center justify-between">
@@ -841,7 +901,7 @@ export function LiveWorkspace({
               </div>
               {isGeneratingNotes ? (
                 <p className="mt-2 text-xs text-slate-400">
-                  Generating AI Notes with Grok...
+                  Generating AI Notes with Groq...
                 </p>
               ) : session.aiNotes ? (
                 <div className="mt-2 grid gap-3 text-xs text-slate-200 md:grid-cols-2">
@@ -910,7 +970,7 @@ export function LiveWorkspace({
                   </div>
                 ) : null}
                 <MarkdownWithMermaid
-                  content={streamingAnswer || '_Thinking with Grok..._'}
+                  content={streamingAnswer || '_Thinking with Groq..._'}
                 />
               </div>
             )}
@@ -919,7 +979,7 @@ export function LiveWorkspace({
               <div className="flex h-full min-h-[240px] flex-col items-center justify-center rounded-2xl border border-dashed border-slate-800 p-8 text-center">
                 <Sparkles className="mb-3 h-8 w-8 text-emerald-400/70" />
                 <h3 className="text-sm font-semibold text-slate-200">
-                  Ready for Real-Time Grok Answers
+                  Ready for Real-Time Groq Answers
                 </h3>
                 <p className="mt-1 max-w-md text-xs text-slate-400">
                   Questions from the live transcript trigger automatically when Auto Answer is ON, or ask follow-ups, paste coding screenshots (<kbd className="rounded bg-slate-800 px-1">Ctrl+V</kbd>), and upload PDFs below.
@@ -1060,7 +1120,7 @@ export function LiveWorkspace({
                   type="text"
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
-                  placeholder="Ask Grok a follow-up or paste a screenshot (Ctrl+V)..."
+                  placeholder="Ask a follow-up or paste a screenshot (Ctrl+V)..."
                   className="min-w-[200px] flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
                 />
                 <button

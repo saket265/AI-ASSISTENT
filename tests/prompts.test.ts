@@ -6,7 +6,10 @@ import {
   isActionableQuestion,
   retrieveRelevantDocs,
 } from '../server/prompts.js';
-import { pickModelForRequest } from '../server/providers.js';
+import {
+  filterWhisperResponse,
+  pickModelForRequest,
+} from '../server/providers.js';
 
 function makeSession(overrides: Partial<SessionConfig> = {}): SessionConfig {
   return {
@@ -19,8 +22,8 @@ function makeSession(overrides: Partial<SessionConfig> = {}): SessionConfig {
     resumeText: 'Led payment ledger migration at AcmePay.',
     instructions: '',
     documentIds: [],
-    model: 'grok-3-mini',
-    visionModel: 'grok-2-vision-1212',
+    model: 'llama-3.3-70b-versatile',
+    visionModel: 'meta-llama/llama-4-scout-17b-16e-instruct',
     language: 'en',
     answerFormat: 'script_bullets',
     answerLength: 'balanced',
@@ -101,13 +104,46 @@ describe('buildSystemPrompt & pickModelForRequest', () => {
     expect(regularPrompt).not.toContain('```mermaid');
   });
 
-  it('routes image requests to visionModel unless model is already vision-capable', () => {
-    expect(pickModelForRequest(makeSession({ model: 'grok-3-mini' }), false)).toBe(
-      'grok-3-mini'
+  it('routes image requests to Groq visionModel and falls back from legacy grok-* models', () => {
+    expect(pickModelForRequest(makeSession({ model: 'llama-3.3-70b-versatile' }), false)).toBe(
+      'llama-3.3-70b-versatile'
     );
-    expect(pickModelForRequest(makeSession({ model: 'grok-3-mini' }), true)).toBe(
-      'grok-2-vision-1212'
+    expect(pickModelForRequest(makeSession({ model: 'llama-3.3-70b-versatile' }), true)).toBe(
+      'meta-llama/llama-4-scout-17b-16e-instruct'
     );
-    expect(pickModelForRequest(makeSession({ model: 'grok-4' }), true)).toBe('grok-4');
+    expect(
+      pickModelForRequest(
+        makeSession({ model: 'meta-llama/llama-4-scout-17b-16e-instruct' }),
+        true
+      )
+    ).toBe('meta-llama/llama-4-scout-17b-16e-instruct');
+    expect(pickModelForRequest(makeSession({ model: 'grok-3-mini' }), false, false)).toBe(
+      'llama-3.3-70b-versatile'
+    );
+  });
+});
+
+describe('filterWhisperResponse', () => {
+  it('drops silence hallucinations and high no_speech_prob segments', () => {
+    expect(filterWhisperResponse({ text: 'I love you.' })).toBe('');
+    expect(filterWhisperResponse({ text: 'and' })).toBe('');
+    expect(
+      filterWhisperResponse({
+        text: 'Thank you.',
+        segments: [{ text: 'Thank you.', no_speech_prob: 0.85, avg_logprob: -0.5 }],
+      })
+    ).toBe('');
+    expect(
+      filterWhisperResponse({
+        text: 'What is cloud computing?',
+        segments: [
+          {
+            text: 'What is cloud computing?',
+            no_speech_prob: 0.08,
+            avg_logprob: -0.25,
+          },
+        ],
+      })
+    ).toBe('What is cloud computing?');
   });
 });

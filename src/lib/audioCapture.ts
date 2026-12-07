@@ -64,6 +64,7 @@ export class VadAudioCapturer {
   private processor: ScriptProcessorNode;
   private chunks: Float32Array[] = [];
   private totalSamples = 0;
+  private activeFrames = 0;
   private hasSpeech = false;
   private speechStartedAt = 0;
   private lastSpeechAt = 0;
@@ -75,9 +76,9 @@ export class VadAudioCapturer {
     this.source = this.audioCtx.createMediaStreamSource(audioOnly);
     this.processor = this.audioCtx.createScriptProcessor(4096, 1, 1);
 
-    const silenceThreshold = opts.silenceThreshold ?? 0.012;
-    const silenceFlushMs = opts.silenceFlushMs ?? 800;
-    const maxChunkMs = opts.maxChunkMs ?? 5500;
+    const silenceThreshold = opts.silenceThreshold ?? 0.018;
+    const silenceFlushMs = opts.silenceFlushMs ?? 1100;
+    const maxChunkMs = opts.maxChunkMs ?? 7500;
 
     this.processor.onaudioprocess = (event) => {
       if (this.stopped) return;
@@ -91,11 +92,14 @@ export class VadAudioCapturer {
 
       const now = performance.now();
       if (rms >= silenceThreshold) {
-        if (!this.hasSpeech) {
+        this.activeFrames += 1;
+        if (!this.hasSpeech && this.activeFrames >= 2) {
           this.hasSpeech = true;
           this.speechStartedAt = now;
         }
         this.lastSpeechAt = now;
+      } else if (!this.hasSpeech) {
+        this.activeFrames = 0;
       }
 
       if (this.hasSpeech) {
@@ -120,9 +124,10 @@ export class VadAudioCapturer {
   }
 
   private flush(): void {
-    if (!this.chunks.length || this.totalSamples < this.audioCtx.sampleRate * 0.35) {
+    if (!this.chunks.length || this.totalSamples < this.audioCtx.sampleRate * 0.5) {
       this.chunks = [];
       this.totalSamples = 0;
+      this.activeFrames = 0;
       this.hasSpeech = false;
       return;
     }
@@ -136,6 +141,7 @@ export class VadAudioCapturer {
 
     this.chunks = [];
     this.totalSamples = 0;
+    this.activeFrames = 0;
     this.hasSpeech = false;
 
     const wav = encodeWav16kMono(merged, this.audioCtx.sampleRate);
