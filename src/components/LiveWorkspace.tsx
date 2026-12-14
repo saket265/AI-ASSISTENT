@@ -92,6 +92,7 @@ export function LiveWorkspace({
   const [isGenerating, setIsGenerating] = useState(false);
   const [isGeneratingNotes, setIsGeneratingNotes] = useState(false);
   const [showNotesPanel, setShowNotesPanel] = useState(false);
+  const [autoAnswerScope, setAutoAnswerScope] = useState<'both' | 'interviewer'>('both');
 
   const tabStreamRef = useRef<MediaStream | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -100,10 +101,13 @@ export function LiveWorkspace({
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const isGeneratingRef = useRef(false);
+  const autoAnswerScopeRef = useRef<'both' | 'interviewer'>('both');
   const lastAutoQuestionRef = useRef<string>('');
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const answersTopRef = useRef<HTMLDivElement | null>(null);
 
   isGeneratingRef.current = isGenerating;
+  autoAnswerScopeRef.current = autoAnswerScope;
 
   // Elapsed timer when live capturing is active
   useEffect(() => {
@@ -152,14 +156,15 @@ export function LiveWorkspace({
     setCapturing('none');
   };
 
-  const buildStitchedInterviewerTurn = (
-    transcript: TranscriptSegment[]
+  const buildStitchedSpeakerTurn = (
+    transcript: TranscriptSegment[],
+    speaker: 'interviewer' | 'candidate'
   ): string => {
     const nowMs = Date.now();
     const collected: string[] = [];
     for (let i = transcript.length - 1; i >= 0 && collected.length < 3; i--) {
       const item = transcript[i];
-      if (item.speaker !== 'interviewer') break;
+      if (item.speaker !== speaker) break;
       const ageMs = nowMs - new Date(item.timestamp).getTime();
       if (Number.isFinite(ageMs) && ageMs > 25000 && collected.length > 0) break;
       collected.unshift(item.text);
@@ -186,12 +191,13 @@ export function LiveWorkspace({
       },
     ];
 
-    const stitched =
-      speaker === 'interviewer'
-        ? buildStitchedInterviewerTurn(tentativeTranscript)
-        : '';
+    const allowSpeaker =
+      speaker === 'interviewer' || autoAnswerScopeRef.current === 'both';
+    const stitched = allowSpeaker
+      ? buildStitchedSpeakerTurn(tentativeTranscript, speaker)
+      : '';
     const isQuestion =
-      speaker === 'interviewer' &&
+      allowSpeaker &&
       (isActionableQuestion(text) || isActionableQuestion(stitched));
 
     tentativeTranscript[tentativeTranscript.length - 1].isQuestion = isQuestion;
@@ -428,6 +434,7 @@ export function LiveWorkspace({
     setStreamingQuestion(effectiveQuestion);
     setStreamingAnswer('');
     setStreamingMeta(null);
+    answersTopRef.current?.scrollIntoView({ behavior: 'smooth' });
 
     let accumulated = '';
     try {
@@ -604,9 +611,17 @@ export function LiveWorkspace({
     URL.revokeObjectURL(url);
   };
 
-  const stitchedInterviewer = buildStitchedInterviewerTurn(session.transcript);
+  const stitchedInterviewer = buildStitchedSpeakerTurn(
+    session.transcript,
+    'interviewer'
+  );
+  const stitchedCandidate = buildStitchedSpeakerTurn(
+    session.transcript,
+    'candidate'
+  );
   const lastInterviewerLine =
     stitchedInterviewer ||
+    stitchedCandidate ||
     [...session.transcript].reverse().find((t) => t.speaker === 'interviewer')?.text ||
     session.transcript[session.transcript.length - 1]?.text;
 
@@ -687,6 +702,19 @@ export function LiveWorkspace({
             <Zap className="h-3.5 w-3.5" />
             Auto Answer: {session.autoAnswer ? 'ON' : 'OFF'}
           </button>
+
+          {session.autoAnswer && (
+            <button
+              type="button"
+              onClick={() =>
+                setAutoAnswerScope((s) => (s === 'both' ? 'interviewer' : 'both'))
+              }
+              title="Choose whether Auto Answer triggers on both Tab + Mic or only Tab (Interviewer)"
+              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+            >
+              Trigger: {autoAnswerScope === 'both' ? 'Tab + Mic' : 'Tab Only'}
+            </button>
+          )}
 
           {capturing === 'none' ? (
             <>
@@ -939,6 +967,7 @@ export function LiveWorkspace({
 
           {/* Answers Feed */}
           <div className="flex-1 space-y-4 overflow-y-auto p-5">
+            <div ref={answersTopRef} />
             {streamingQuestion && (
               <div className="rounded-2xl border border-emerald-500/40 bg-slate-900/90 p-5 shadow-lg">
                 <div className="mb-2 flex items-center justify-between gap-2">

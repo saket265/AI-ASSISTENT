@@ -76,7 +76,7 @@ export class VadAudioCapturer {
     this.source = this.audioCtx.createMediaStreamSource(audioOnly);
     this.processor = this.audioCtx.createScriptProcessor(4096, 1, 1);
 
-    const silenceThreshold = opts.silenceThreshold ?? 0.018;
+    const silenceThreshold = opts.silenceThreshold ?? 0.014;
     const silenceFlushMs = opts.silenceFlushMs ?? 1100;
     const maxChunkMs = opts.maxChunkMs ?? 7500;
 
