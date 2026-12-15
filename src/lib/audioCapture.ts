@@ -65,6 +65,11 @@ export class VadAudioCapturer {
   private chunks: Float32Array[] = [];
   private totalSamples = 0;
   private activeFrames = 0;
+  private speechFrameCount = 0;
+  private lastActiveChunkIndex = -1;
+  private peakRms = 0;
+  private noiseFloor = 0.005;
+  private prevFrame: Float32Array | null = null;
   private hasSpeech = false;
   private speechStartedAt = 0;
   private lastSpeechAt = 0;
@@ -76,8 +81,8 @@ export class VadAudioCapturer {
     this.source = this.audioCtx.createMediaStreamSource(audioOnly);
     this.processor = this.audioCtx.createScriptProcessor(4096, 1, 1);
 
-    const silenceThreshold = opts.silenceThreshold ?? 0.014;
-    const silenceFlushMs = opts.silenceFlushMs ?? 1100;
+    const baseThreshold = opts.silenceThreshold ?? 0.016;
+    const silenceFlushMs = opts.silenceFlushMs ?? 1000;
     const maxChunkMs = opts.maxChunkMs ?? 7500;
 
     this.processor.onaudioprocess = (event) => {
@@ -90,21 +95,35 @@ export class VadAudioCapturer {
       const rms = Math.sqrt(sumSquares / input.length);
       this.opts.onLevel(Math.min(1, rms * 6));
 
+      const adaptiveThreshold = Math.max(baseThreshold, this.noiseFloor * 2.3);
       const now = performance.now();
-      if (rms >= silenceThreshold) {
+
+      if (rms >= adaptiveThreshold) {
         this.activeFrames += 1;
+        this.peakRms = Math.max(this.peakRms, rms);
         if (!this.hasSpeech && this.activeFrames >= 2) {
           this.hasSpeech = true;
           this.speechStartedAt = now;
+          if (this.prevFrame) {
+            this.chunks.push(this.prevFrame);
+            this.totalSamples += this.prevFrame.length;
+          }
         }
         this.lastSpeechAt = now;
-      } else if (!this.hasSpeech) {
-        this.activeFrames = 0;
+      } else {
+        if (!this.hasSpeech) {
+          this.activeFrames = 0;
+          this.noiseFloor = this.noiseFloor * 0.92 + rms * 0.08;
+        }
       }
 
       if (this.hasSpeech) {
         this.chunks.push(new Float32Array(input));
         this.totalSamples += input.length;
+        if (rms >= adaptiveThreshold) {
+          this.speechFrameCount += 1;
+          this.lastActiveChunkIndex = this.chunks.length - 1;
+        }
 
         const elapsedSpeech = now - this.speechStartedAt;
         const elapsedSilence = now - this.lastSpeechAt;
@@ -112,6 +131,8 @@ export class VadAudioCapturer {
         if (elapsedSilence >= silenceFlushMs || elapsedSpeech >= maxChunkMs) {
           this.flush();
         }
+      } else {
+        this.prevFrame = new Float32Array(input);
       }
     };
 
@@ -123,26 +144,46 @@ export class VadAudioCapturer {
     gain.connect(this.audioCtx.destination);
   }
 
+  private resetBuffer(): void {
+    this.chunks = [];
+    this.totalSamples = 0;
+    this.activeFrames = 0;
+    this.speechFrameCount = 0;
+    this.lastActiveChunkIndex = -1;
+    this.peakRms = 0;
+    this.prevFrame = null;
+    this.hasSpeech = false;
+  }
+
   private flush(): void {
-    if (!this.chunks.length || this.totalSamples < this.audioCtx.sampleRate * 0.5) {
-      this.chunks = [];
-      this.totalSamples = 0;
-      this.activeFrames = 0;
-      this.hasSpeech = false;
+    // Drop pure clicks or silence-heavy chunks before hitting Groq Whisper
+    const minPeak = Math.max(0.024, this.noiseFloor * 2.5);
+    if (
+      !this.chunks.length ||
+      this.speechFrameCount < 3 ||
+      this.peakRms < minPeak ||
+      this.totalSamples < this.audioCtx.sampleRate * 0.45
+    ) {
+      this.resetBuffer();
       return;
     }
 
-    const merged = new Float32Array(this.totalSamples);
+    // Trim long trailing silence (keep ~250ms tail after last active speech frame)
+    const maxEndIndex =
+      this.lastActiveChunkIndex >= 0
+        ? Math.min(this.chunks.length, this.lastActiveChunkIndex + 3)
+        : this.chunks.length;
+    const trimmedChunks = this.chunks.slice(0, maxEndIndex);
+    const trimmedSamples = trimmedChunks.reduce((acc, c) => acc + c.length, 0);
+
+    const merged = new Float32Array(trimmedSamples);
     let offset = 0;
-    for (const c of this.chunks) {
+    for (const c of trimmedChunks) {
       merged.set(c, offset);
       offset += c.length;
     }
 
-    this.chunks = [];
-    this.totalSamples = 0;
-    this.activeFrames = 0;
-    this.hasSpeech = false;
+    this.resetBuffer();
 
     const wav = encodeWav16kMono(merged, this.audioCtx.sampleRate);
     this.opts.onChunk(wav);

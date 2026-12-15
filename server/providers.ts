@@ -131,13 +131,19 @@ export async function fetchAvailableProviderModels(params: {
     : { models: CURATED_GROQ_MODELS, source: 'curated' };
 }
 
-const WHISPER_HALLUCINATION_REGEX =
-  /^(thank you(\s+very\s+much)?|thanks(\s+for\s+watching)?|i love you|love you|you|and|so|the|a|um+|uh+|hmm+|okay|bye(\s+bye)?|see you|subtitles\s+by.*|amara\.org.*)[.!?\s]*$/i;
+const WHISPER_HALLUCINATION_PHRASE =
+  '(?:thank\\s*y?o?u(?:\\s+(?:very\\s+much|so\\s+much|for\\s+watching|all|everyone))?|thanks(?:\\s+(?:a\\s+lot|for\\s+watching|so\\s+much))?|you\'?re\\s+welcome|i\\s+love\\s+you|love\\s+you|bye(?:\\s+bye)?|see\\s+you|subtitles\\s+by\\b[^.!?]*|transcribed\\s+by\\b[^.!?]*|amara\\.org[^.!?]*|okay|yeah|yes|no|you|and|so|the|um+|uh+|hmm+)';
+
+const WHISPER_HALLUCINATION_REGEX = new RegExp(
+  `^(?:${WHISPER_HALLUCINATION_PHRASE}[\\s.,!?]*)+$`,
+  'i'
+);
 
 export interface WhisperVerboseSegment {
   text?: string;
   no_speech_prob?: number;
   avg_logprob?: number;
+  compression_ratio?: number;
 }
 
 export function filterWhisperResponse(payload: {
@@ -151,7 +157,10 @@ export function filterWhisperResponse(payload: {
       .filter((seg) => {
         const noSpeech = seg.no_speech_prob ?? 0;
         const avgLogProb = seg.avg_logprob ?? 0;
-        return noSpeech <= 0.65 && avgLogProb >= -1.1;
+        const compression = seg.compression_ratio ?? 1;
+        const segText = (seg.text ?? '').trim();
+        if (!segText || WHISPER_HALLUCINATION_REGEX.test(segText)) return false;
+        return noSpeech <= 0.45 && avgLogProb >= -0.85 && compression <= 2.2;
       })
       .map((seg) => (seg.text ?? '').trim())
       .filter(Boolean);

@@ -125,13 +125,22 @@ describe('buildSystemPrompt & pickModelForRequest', () => {
 });
 
 describe('filterWhisperResponse', () => {
-  it('drops silence hallucinations and high no_speech_prob segments', () => {
+  it('drops silence hallucinations, repeated thank yous, and high no_speech_prob segments', () => {
     expect(filterWhisperResponse({ text: 'I love you.' })).toBe('');
+    expect(filterWhisperResponse({ text: 'Thank you. Thank you.' })).toBe('');
+    expect(filterWhisperResponse({ text: 'Thank you thanku' })).toBe('');
+    expect(filterWhisperResponse({ text: 'Thank you very much. Thanks for watching!' })).toBe('');
     expect(filterWhisperResponse({ text: 'and' })).toBe('');
     expect(
       filterWhisperResponse({
         text: 'Thank you.',
-        segments: [{ text: 'Thank you.', no_speech_prob: 0.85, avg_logprob: -0.5 }],
+        segments: [{ text: 'Thank you.', no_speech_prob: 0.55, avg_logprob: -0.5 }],
+      })
+    ).toBe('');
+    expect(
+      filterWhisperResponse({
+        text: 'Okay.',
+        segments: [{ text: 'Some loop', no_speech_prob: 0.1, avg_logprob: -0.4, compression_ratio: 2.8 }],
       })
     ).toBe('');
     expect(
