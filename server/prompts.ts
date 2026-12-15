@@ -17,6 +17,7 @@ const STOP_WORDS = new Set([
   'be', 'been', 'being', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would',
   'could', 'should', 'can', 'may', 'might', 'this', 'that', 'these', 'those', 'it',
   'its', 'they', 'them', 'their', 'we', 'our', 'you', 'your', 'i', 'me', 'my', 'as',
+  'what', 'which', 'who', 'whom', 'how', 'why', 'where', 'tell', 'about', 'explain',
 ]);
 
 function tokenize(text: string): string[] {
@@ -25,6 +26,92 @@ function tokenize(text: string): string[] {
     .replace(/[^a-z0-9+#._-]+/g, ' ')
     .split(/\s+/)
     .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
+}
+
+function parseCsvRow(line: string, delimiter: string): string[] {
+  const cells: string[] = [];
+  let current = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === delimiter && !inQuotes) {
+      cells.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+/**
+ * Normalizes structured database uploads (JSON, CSV, TSV) into clean
+ * paragraph-separated records so retrieval matches individual entries accurately.
+ */
+export function formatStructuredDbText(rawText: string, filename: string): string {
+  const lower = filename.toLowerCase();
+
+  if (lower.endsWith('.json')) {
+    try {
+      const parsed = JSON.parse(rawText) as unknown;
+      const rows = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object'
+          ? Object.entries(parsed as Record<string, unknown>).map(([k, v]) => ({
+              key: k,
+              value: v,
+            }))
+          : [parsed];
+
+      const formatted = rows
+        .map((row, idx) => {
+          if (row && typeof row === 'object' && !Array.isArray(row)) {
+            const fields = Object.entries(row as Record<string, unknown>)
+              .map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`)
+              .join('\n');
+            return `[Record ${idx + 1}]\n${fields}`;
+          }
+          return `[Record ${idx + 1}] ${String(row)}`;
+        })
+        .join('\n\n');
+
+      if (formatted.trim()) return formatted;
+    } catch {
+      // Fall back to raw text if JSON is malformed
+    }
+  }
+
+  if (lower.endsWith('.csv') || lower.endsWith('.tsv')) {
+    const delimiter = lower.endsWith('.tsv') ? '\t' : ',';
+    const lines = rawText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    if (lines.length >= 2) {
+      const headers = parseCsvRow(lines[0], delimiter);
+      const records = lines.slice(1).map((line, idx) => {
+        const vals = parseCsvRow(line, delimiter);
+        const pairs = headers
+          .map((h, col) => `${h || `col_${col + 1}`}: ${vals[col] ?? ''}`)
+          .filter((pair) => !pair.endsWith(': '))
+          .join('\n');
+        return `[Row ${idx + 1}]\n${pairs}`;
+      });
+      if (records.length) return records.join('\n\n');
+    }
+  }
+
+  return rawText;
 }
 
 /**
@@ -42,7 +129,6 @@ export function extractCustomVocabulary(session?: Partial<SessionConfig>): strin
 
   if (!rawSources.trim()) return '';
 
-  // Prefer capitalized words, acronyms, and tech-like tokens (e.g., Next.js, Kubernetes, xAI)
   const matches = rawSources.match(/\b[A-Z][A-Za-z0-9.+#/-]{1,28}\b/g) ?? [];
   const unique: string[] = [];
   const seen = new Set<string>();
@@ -60,13 +146,13 @@ export function extractCustomVocabulary(session?: Partial<SessionConfig>): strin
 }
 
 /**
- * Splits attached documents into chunks and retrieves the most relevant snippets
- * using keyword overlap + exact phrase boosting.
+ * Splits reference documents / uploaded DBs into chunks and retrieves the most
+ * relevant snippets using exact + prefix-stem token overlap and phrase boosting.
  */
 export function retrieveRelevantDocs(
   query: string,
   docs: DocumentItem[],
-  topK = 3
+  topK = 5
 ): RetrievedChunk[] {
   if (!docs.length || !query.trim()) return [];
 
@@ -79,13 +165,12 @@ export function retrieveRelevantDocs(
     const text = doc.content.trim();
     if (!text) continue;
 
-    // Split into ~750-char chunks along paragraph/line boundaries
     const paragraphs = text.split(/\n{2,}/);
     const chunks: string[] = [];
     let buffer = '';
 
     for (const para of paragraphs) {
-      if ((buffer + '\n\n' + para).length > 750 && buffer) {
+      if ((buffer + '\n\n' + para).length > 1000 && buffer) {
         chunks.push(buffer.trim());
         buffer = para;
       } else {
@@ -101,21 +186,33 @@ export function retrieveRelevantDocs(
       let overlap = 0;
       const chunkSet = new Set(chunkTokens);
       for (const tok of queryTokenSet) {
-        if (chunkSet.has(tok)) overlap += 1;
+        if (chunkSet.has(tok)) {
+          overlap += 1.5;
+        } else if (tok.length >= 4) {
+          const stem = tok.slice(0, Math.min(tok.length - 1, 6));
+          for (const cTok of chunkSet) {
+            if (cTok.startsWith(stem)) {
+              overlap += 0.8;
+              break;
+            }
+          }
+        }
       }
 
       const lowerSnippet = snippet.toLowerCase();
       let phraseBonus = 0;
-      if (normalizedQuery.length >= 6 && lowerSnippet.includes(normalizedQuery)) {
-        phraseBonus = 3;
+      if (normalizedQuery.length >= 5 && lowerSnippet.includes(normalizedQuery)) {
+        phraseBonus = 4;
       }
 
-      const score = overlap / Math.sqrt(chunkSet.size + 4) + phraseBonus;
-      if (score > 0 || docs.length <= 2) {
+      const titleMatch = tokenize(doc.title).some((t) => queryTokenSet.has(t)) ? 0.6 : 0;
+      const score = overlap / Math.sqrt(chunkSet.size + 4) + phraseBonus + titleMatch;
+
+      if (score > 0 || docs.length <= 3) {
         candidates.push({
           docId: doc.id,
           docTitle: doc.title,
-          snippet: snippet.slice(0, 900),
+          snippet: snippet.slice(0, 1200),
           score,
         });
       }
@@ -178,8 +275,8 @@ export function buildSystemPrompt(
           .join('\n\n');
 
   const docsSection = retrievedChunks.length
-    ? `RELEVANT REFERENCE DOCUMENTS (use these facts accurately):\n${retrievedChunks
-        .map((c, idx) => `[Doc ${idx + 1}: ${c.docTitle}]\n${c.snippet}`)
+    ? `REFERENCE DATABASE / KNOWLEDGE BASE (PRIMARY SOURCE OF TRUTH):\nAlways prioritize and answer directly from these matching reference entries whenever they relate to the user's question, and cite the document name naturally (e.g. [Ref: <Title>]).\n\n${retrievedChunks
+        .map((c, idx) => `[Ref ${idx + 1}: ${c.docTitle}]\n${c.snippet}`)
         .join('\n\n')}`
     : '';
 
@@ -201,7 +298,7 @@ export function buildSystemPrompt(
       : `Respond in ${langLabel}.`;
 
   return [
-    'You are a real-time AI live call & interview copilot helping the user answer questions while they are actively speaking on a call.',
+    'You are a real-time AI live call & interview copilot helping the user answer questions directly and accurately.',
     languageRule,
     formatGuide,
     lengthGuide,

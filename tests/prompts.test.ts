@@ -3,6 +3,7 @@ import type { DocumentItem, SessionConfig } from '../shared/types.js';
 import {
   buildSystemPrompt,
   extractCustomVocabulary,
+  formatStructuredDbText,
   isActionableQuestion,
   retrieveRelevantDocs,
 } from '../server/prompts.js';
@@ -145,5 +146,54 @@ describe('filterWhisperResponse', () => {
         ],
       })
     ).toBe('What is cloud computing?');
+  });
+});
+
+describe('formatStructuredDbText & reference retrieval', () => {
+  it('formats JSON and CSV databases into searchable records', () => {
+    const jsonFormatted = formatStructuredDbText(
+      JSON.stringify([
+        { question: 'What is our SLA?', answer: '99.99% uptime across multi-AZ clusters.' },
+      ]),
+      'faq-db.json'
+    );
+    expect(jsonFormatted).toContain('[Record 1]');
+    expect(jsonFormatted).toContain('99.99% uptime');
+
+    const csvFormatted = formatStructuredDbText(
+      'topic,details\n"Billing","Net-30 invoicing with Stripe"\n',
+      'accounts.csv'
+    );
+    expect(csvFormatted).toContain('[Row 1]');
+    expect(csvFormatted).toContain('topic: Billing');
+  });
+
+  it('retrieves relevant entries using stem matching and marks reference prompt', () => {
+    const docs: DocumentItem[] = [
+      {
+        id: 'db1',
+        title: 'cloud-kb.json',
+        sourceType: 'uploaded',
+        content: formatStructuredDbText(
+          JSON.stringify([
+            {
+              topic: 'Deployment pipeline',
+              details: 'Zero-downtime blue/green deployments on Kubernetes.',
+            },
+          ]),
+          'cloud-kb.json'
+        ),
+        createdAt: '2026-12-15T00:00:00Z',
+        updatedAt: '2026-12-15T00:00:00Z',
+      },
+    ];
+
+    const hits = retrieveRelevantDocs('How do you deploy updates?', docs, 3);
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]?.docTitle).toBe('cloud-kb.json');
+
+    const prompt = buildSystemPrompt(makeSession(), hits);
+    expect(prompt).toContain('PRIMARY SOURCE OF TRUTH');
+    expect(prompt).toContain('cloud-kb.json');
   });
 });

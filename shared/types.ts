@@ -59,6 +59,7 @@ export interface SessionConfig {
   resumeText: string;
   instructions: string;
   documentIds: string[];
+  useAllDocuments?: boolean;
   model: string;
   visionModel: string;
   language: string;

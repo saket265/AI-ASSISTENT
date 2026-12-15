@@ -172,7 +172,7 @@ export function App() {
             className="flex w-full items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300 hover:border-slate-700 hover:text-white"
           >
             <FileText className="h-4 w-4 text-emerald-400" />
-            Documents Library ({documents.length})
+            Reference DB ({documents.length})
           </button>
           <button
             type="button"
@@ -190,11 +190,13 @@ export function App() {
         {activeSession ? (
           <LiveWorkspace
             session={activeSession}
+            documentsCount={documents.length}
             onSessionUpdate={handleLiveSessionUpdate}
             onEditSession={() => {
               setEditingSession(activeSession);
               setSessionModalOpen(true);
             }}
+            onOpenDocuments={() => setDocsOpen(true)}
           />
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">

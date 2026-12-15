@@ -42,6 +42,9 @@ export function SessionSetupModal({
   const [documentIds, setDocumentIds] = useState<string[]>(
     initialSession?.documentIds ?? []
   );
+  const [useAllDocuments, setUseAllDocuments] = useState<boolean>(
+    initialSession?.useAllDocuments ?? true
+  );
   const [model, setModel] = useState(initialSession?.model ?? defaultTextModel);
   const [visionModel, setVisionModel] = useState(
     initialSession?.visionModel ?? defaultVisionModel
@@ -101,6 +104,7 @@ export function SessionSetupModal({
         resumeText: resumeText.trim(),
         instructions: instructions.slice(0, 20000),
         documentIds,
+        useAllDocuments,
         model: model.trim() || defaultTextModel,
         visionModel: visionModel.trim() || defaultVisionModel,
         language,
@@ -390,26 +394,34 @@ export function SessionSetupModal({
             </div>
 
             {documents.length > 0 && (
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  Link Reference Documents ({documentIds.length} selected)
+              <div className="space-y-2">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-emerald-300">
+                  <input
+                    type="checkbox"
+                    checked={useAllDocuments}
+                    onChange={(e) => setUseAllDocuments(e.target.checked)}
+                    className="rounded border-slate-700 bg-slate-900 text-emerald-500"
+                  />
+                  Auto-reference all Reference DB files ({documents.length})
                 </label>
-                <div className="max-h-28 space-y-1.5 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950 p-2.5">
-                  {documents.map((doc) => (
-                    <label
-                      key={doc.id}
-                      className="flex cursor-pointer items-center gap-2 text-xs text-slate-300"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={documentIds.includes(doc.id)}
-                        onChange={() => toggleDoc(doc.id)}
-                        className="rounded border-slate-700 bg-slate-900 text-emerald-500"
-                      />
-                      <span className="truncate">{doc.title}</span>
-                    </label>
-                  ))}
-                </div>
+                {!useAllDocuments && (
+                  <div className="max-h-28 space-y-1.5 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950 p-2.5">
+                    {documents.map((doc) => (
+                      <label
+                        key={doc.id}
+                        className="flex cursor-pointer items-center gap-2 text-xs text-slate-300"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={documentIds.includes(doc.id)}
+                          onChange={() => toggleDoc(doc.id)}
+                          className="rounded border-slate-700 bg-slate-900 text-emerald-500"
+                        />
+                        <span className="truncate">{doc.title}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 

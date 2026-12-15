@@ -21,6 +21,7 @@ import {
 } from './store.js';
 import {
   extractCustomVocabulary,
+  formatStructuredDbText,
   retrieveRelevantDocs,
 } from './prompts.js';
 import {
@@ -159,19 +160,20 @@ app.post('/api/parse-file', upload.single('file'), async (req, res) => {
         name: file.originalname,
         kind: 'pdf',
         mimeType: file.mimetype,
-        extractedText: text.trim().slice(0, 40000),
+        extractedText: text.trim().slice(0, 250000),
         totalPages: result.totalPages ?? 1,
         sizeBytes: file.size,
       });
       return;
     }
 
-    const text = file.buffer.toString('utf-8').slice(0, 40000);
+    const rawText = file.buffer.toString('utf-8').slice(0, 250000);
+    const formatted = formatStructuredDbText(rawText, file.originalname);
     res.json({
       name: file.originalname,
       kind: 'text',
       mimeType: file.mimetype || 'text/plain',
-      extractedText: text,
+      extractedText: formatted.slice(0, 250000),
       sizeBytes: file.size,
     });
   } catch (err) {
@@ -245,11 +247,16 @@ app.post('/api/answer', async (req, res) => {
   }
 
   const allDocs = await listDocuments();
-  const attachedDocs = allDocs.filter((d) => session.documentIds.includes(d.id));
+  const useAll =
+    session.useAllDocuments === true ||
+    (session.useAllDocuments !== false && session.documentIds.length === 0);
+  const attachedDocs = useAll
+    ? allDocs
+    : allDocs.filter((d) => session.documentIds.includes(d.id));
   const retrievedChunks = retrieveRelevantDocs(
-    `${question}\n${recentTranscript.slice(-600)}`,
+    `${question}\n${recentTranscript.slice(-400)}`,
     attachedDocs,
-    3
+    5
   );
 
   const { messages, model } = buildChatMessages({

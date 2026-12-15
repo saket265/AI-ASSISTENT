@@ -3,6 +3,7 @@ import {
   Camera,
   CheckCircle2,
   Clock,
+  Database,
   Download,
   FileText,
   Mic,
@@ -38,8 +39,10 @@ import { MarkdownWithMermaid } from './MarkdownWithMermaid';
 
 interface LiveWorkspaceProps {
   session: SessionConfig;
+  documentsCount: number;
   onSessionUpdate: (updated: SessionConfig) => void;
   onEditSession: () => void;
+  onOpenDocuments: () => void;
 }
 
 type SpeechEngine = 'groq' | 'browser';
@@ -66,8 +69,10 @@ function formatDuration(seconds: number): string {
 
 export function LiveWorkspace({
   session,
+  documentsCount,
   onSessionUpdate,
   onEditSession,
+  onOpenDocuments,
 }: LiveWorkspaceProps) {
   const sessionRef = useRef(session);
   sessionRef.current = session;
@@ -437,6 +442,7 @@ export function LiveWorkspace({
     answersTopRef.current?.scrollIntoView({ behavior: 'smooth' });
 
     let accumulated = '';
+    let retrievedTitles: string[] = [];
     try {
       const result = await streamGrokAnswer({
         session: activeSession,
@@ -444,7 +450,10 @@ export function LiveWorkspace({
         recentTranscript,
         attachments: attachmentsToSend,
         signal: controller.signal,
-        onMeta: (meta) => setStreamingMeta(meta),
+        onMeta: (meta) => {
+          retrievedTitles = meta.retrievedDocTitles ?? [];
+          setStreamingMeta(meta);
+        },
         onToken: (tok) => {
           accumulated += tok;
           setStreamingAnswer(accumulated);
@@ -459,7 +468,7 @@ export function LiveWorkspace({
         model: result.model,
         createdAt: new Date().toISOString(),
         attachments: attachmentsToSend.length ? attachmentsToSend : undefined,
-        retrievedDocTitles: streamingMeta?.retrievedDocTitles,
+        retrievedDocTitles: retrievedTitles.length ? retrievedTitles : undefined,
       };
 
       const latest = sessionRef.current;
@@ -748,6 +757,16 @@ export function LiveWorkspace({
 
           <button
             type="button"
+            onClick={onOpenDocuments}
+            title="Upload or manage Reference DB & Documents"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
+          >
+            <Database className="h-3.5 w-3.5" />
+            Ref DB ({documentsCount})
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowNotesPanel((v) => !v)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
           >
@@ -1032,6 +1051,18 @@ export function LiveWorkspace({
                       <span>{new Date(ans.createdAt).toLocaleTimeString()}</span>
                     </div>
                   </div>
+                  {ans.retrievedDocTitles?.length ? (
+                    <div className="mb-2.5 flex flex-wrap gap-1.5">
+                      {ans.retrievedDocTitles.map((t) => (
+                        <span
+                          key={t}
+                          className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-300"
+                        >
+                          Ref: {t}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
                   {ans.attachments?.length ? (
                     <div className="mb-3 flex flex-wrap gap-2">
                       {ans.attachments.map((att) =>
